@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+
+<html lang="en">
+
+<head>
+
+<meta charset="UTF-8">
+
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>FaceSwap Studio</title>
+
+<style>
+
+body {
+
+  background: #10111b;
+
+  color: white;
+
+  font-family: Arial, sans-serif;
+
+  padding: 24px;
+
+}
+
+button {
+
+  background: #7c3aed;
+
+  color: white;
+
+  border: none;
+
+  padding: 16px;
+
+  border-radius: 12px;
+
+  width: 100%;
+
+  font-size: 17px;
+
+}
+
+pre {
+
+  background: #202132;
+
+  padding: 20px;
+
+  border-radius: 12px;
+
+  white-space: pre-wrap;
+
+}
+
+</style>
+
+</head>
+
+<body>
+
+<h1>🎭 FaceSwap Studio</h1>
+
+<p>iPhone AI Compatibility Test</p>
+
+<button onclick="testDevice()">
+
+Run Compatibility Test
+
+</button>
+
+<pre id="result">Ready to test.</pre>
+
+<script>
+
+async function testDevice() {
+
+  const canvas = document.createElement("canvas");
+
+  const results = [
+
+    "WebAssembly: " +
+
+      (typeof WebAssembly !== "undefined"),
+
+    "WebGL 2: " +
+
+      !!canvas.getContext("webgl2"),
+
+    "WebGPU API: " + !!navigator.gpu,
+
+    "Web Workers: " +
+
+      (typeof Worker !== "undefined"),
+
+    "Secure connection: " +
+
+      window.isSecureContext
+
+  ];
+
+  if (navigator.gpu) {
+
+    try {
+
+      const adapter = await navigator.gpu.requestAdapter();
+
+      results.push("GPU adapter: " + !!adapter);
+
+    } catch (e) {
+
+      results.push("GPU adapter: unavailable");
+
+    }
+
+  }
+
+  document.getElementById("result").textContent =
+
+    results.join("\n");
+
+}
+
+</script>
+
+</body>
+
+</html>
