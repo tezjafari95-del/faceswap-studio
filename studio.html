@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+
+<html lang="en">
+
+<head>
+
+<meta charset="UTF-8">
+
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>FaceSwap Studio</title>
+
+<style>
+
+* { box-sizing: border-box; }
+
+body {
+
+  background: #10111b;
+
+  color: white;
+
+  font-family: Arial, sans-serif;
+
+  padding: 20px;
+
+  max-width: 600px;
+
+  margin: auto;
+
+}
+
+h1 { font-size: 30px; }
+
+.subtitle { color: #a78bfa; }
+
+.panel {
+
+  background: #202132;
+
+  border-radius: 16px;
+
+  padding: 16px;
+
+  margin: 16px 0;
+
+}
+
+canvas {
+
+  width: 100%;
+
+  border-radius: 10px;
+
+  margin-top: 12px;
+
+  display: none;
+
+}
+
+input { max-width: 100%; }
+
+button {
+
+  width: 100%;
+
+  padding: 16px;
+
+  background: #7c3aed;
+
+  color: white;
+
+  border: none;
+
+  border-radius: 12px;
+
+  font-size: 17px;
+
+  margin-top: 15px;
+
+}
+
+button:disabled { opacity: 0.5; }
+
+#status {
+
+  white-space: pre-wrap;
+
+  overflow-wrap: anywhere;
+
+  line-height: 1.5;
+
+}
+
+</style>
+
+</head>
+
+<body>
+
+<h1>🎭 FaceSwap Studio</h1>
+
+<p class="subtitle">Local AI Photo Studio</p>
+
+<div class="panel">
+
+  <h3>Original Photo</h3>
+
+  <input id="target" type="file" accept="image/*">
+
+  <canvas id="targetCanvas"></canvas>
+
+</div>
+
+<div class="panel">
+
+  <h3>Replacement Face</h3>
+
+  <input id="source" type="file" accept="image/*">
+
+  <canvas id="sourceCanvas"></canvas>
+
+</div>
+
+<label>
+
+  <input type="checkbox" id="consent">
+
+  I have permission to use these photos.
+
+</label>
+
+<button id="detect">Detect Faces</button>
+
+<div class="panel" id="status">
+
+Ready. Select two photos.
+
+</div>
+
+<script type="module">
+
+const status = document.getElementById("status");
+
+const button = document.getElementById("detect");
+
+let detector;
+
+async function loadAI() {
+
+  if (detector) return detector;
+
+  status.textContent = "Loading face detection AI...";
+
+  const vision = await import(
+
+    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/vision_bundle.mjs"
+
+  );
+
+  const fileset = await vision.FilesetResolver.forVisionTasks(
+
+    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/wasm"
+
+  );
+
+  const options = {
+
+    baseOptions: {
+
+      modelAssetPath:
+
+        "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite",
+
+      delegate: "CPU"
+
+    },
+
+    runningMode: "IMAGE",
+
+    minDetectionConfidence: 0.5
+
+  };
+
+  detector = await vision.FaceDetector.createFromOptions(
+
+    fileset, options
+
+  );
+
+  return detector;
+
+}
+
+async function preview(inputId, canvasId) {
+
+  const file = document.getElementById(inputId).files[0];
+
+  if (!file) return null;
+
+  const url = URL.createObjectURL(file);
+
+  const img = new Image();
+
+  try {
+
+    img.src = url;
+
+    await img.decode();
+
+    const canvas = document.getElementById(canvasId);
+
+    const scale = Math.min(
+
+      1, 1024 / Math.max(img.width, img.height)
+
+    );
+
+    canvas.width = Math.round(img.width * scale);
+
+    canvas.height = Math.round(img.height * scale);
+
+    canvas.getContext("2d").drawImage(
+
+      img, 0, 0, canvas.width, canvas.height
+
+    );
+
+    canvas.style.display = "block";
+
+    return canvas;
+
+  } finally {
+
+    URL.revokeObjectURL(url);
+
+  }
+
+}
+
+for (const id of ["target", "source"]) {
+
+  document.getElementById(id).onchange = async () => {
+
+    try {
+
+      await preview(id, id + "Canvas");
+
+      status.textContent = "Photo selected.";
+
+    } catch (e) {
+
+      status.textContent = "Cannot open photo: " + e.message;
+
+    }
+
+  };
+
+}
+
+async function detectFaces(inputId, canvasId) {
+
+  const canvas = await preview(inputId, canvasId);
+
+  const result = detector.detect(canvas);
+
+  const ctx = canvas.getContext("2d");
+
+  ctx.strokeStyle = "#22c55e";
+
+  ctx.lineWidth = Math.max(2, canvas.width / 200);
+
+  for (const face of result.detections) {
+
+    const b = face.boundingBox;
+
+    ctx.strokeRect(
+
+      b.originX, b.originY, b.width, b.height
+
+    );
+
+  }
+
+  return result.detections.length;
+
+}
+
+button.onclick = async () => {
+
+  if (!document.getElementById("consent").checked) {
+
+    status.textContent = "Please confirm permission.";
+
+    return;
+
+  }
+
+  if (!document.getElementById("target").files.length ||
+
+      !document.getElementById("source").files.length) {
+
+    status.textContent = "Please select both photos.";
+
+    return;
+
+  }
+
+  button.disabled = true;
+
+  try {
+
+    await loadAI();
+
+    status.textContent = "Detecting faces...";
+
+    const targetCount = await detectFaces(
+
+      "target", "targetCanvas"
+
+    );
+
+    const sourceCount = await detectFaces(
+
+      "source", "sourceCanvas"
+
+    );
+
+    status.textContent =
+
+      "AI engine ready.\n" +
+
+      "Original faces: " + targetCount + "\n" +
+
+      "Replacement faces: " + sourceCount + "\n" +
+
+      (targetCount && sourceCount
+
+        ? "Face detection successful!"
+
+        : "Try clearer, front-facing photos.");
+
+  } catch (e) {
+
+    status.textContent = "Error: " + e.message;
+
+  } finally {
+
+    button.disabled = false;
+
+  }
+
+};
+
+</script>
+
+</body>
+
+</html>
