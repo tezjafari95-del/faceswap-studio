@@ -1,0 +1,499 @@
+<!DOCTYPE html>
+
+<html lang="en">
+
+<head>
+
+<meta charset="UTF-8">
+
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>FaceSwap Studio V0.2</title>
+
+<style>
+
+* { box-sizing: border-box; }
+
+body {
+
+  background: #10111b;
+
+  color: white;
+
+  font-family: Arial, sans-serif;
+
+  max-width: 600px;
+
+  margin: auto;
+
+  padding: 20px;
+
+}
+
+h1 { font-size: 30px; }
+
+.subtitle { color: #a78bfa; }
+
+.panel {
+
+  background: #202132;
+
+  padding: 16px;
+
+  border-radius: 16px;
+
+  margin: 16px 0;
+
+}
+
+canvas {
+
+  width: 100%;
+
+  border-radius: 12px;
+
+  margin-top: 12px;
+
+  display: none;
+
+}
+
+input { max-width: 100%; }
+
+button, .save {
+
+  display: block;
+
+  width: 100%;
+
+  padding: 16px;
+
+  background: #7c3aed;
+
+  color: white;
+
+  border: none;
+
+  border-radius: 12px;
+
+  font-size: 17px;
+
+  margin-top: 15px;
+
+  text-align: center;
+
+  text-decoration: none;
+
+}
+
+button:disabled { opacity: 0.5; }
+
+#status {
+
+  white-space: pre-wrap;
+
+  overflow-wrap: anywhere;
+
+}
+
+.save { background: #166534; }
+
+</style>
+
+</head>
+
+<body>
+
+<h1>🎭 FaceSwap Studio</h1>
+
+<p class="subtitle">V0.2 — Local Photo Swap</p>
+
+<div class="panel">
+
+<h3>Original Photo</h3>
+
+<input id="target" type="file" accept="image/*">
+
+<canvas id="targetCanvas"></canvas>
+
+</div>
+
+<div class="panel">
+
+<h3>Replacement Face</h3>
+
+<input id="source" type="file" accept="image/*">
+
+<canvas id="sourceCanvas"></canvas>
+
+</div>
+
+<label>
+
+<input type="checkbox" id="consent">
+
+I have permission to edit and share these faces.
+
+</label>
+
+<button id="generate">Generate Face Swap</button>
+
+<div class="panel" id="status">
+
+Ready. Select two front-facing photos.
+
+</div>
+
+<div class="panel">
+
+<h3>Generated Result</h3>
+
+<canvas id="output"></canvas>
+
+<a id="save" class="save" hidden>
+
+Save Photo
+
+</a>
+
+</div>
+
+<script type="module">
+
+const $ = id => document.getElementById(id);
+
+let landmarker;
+
+let downloadURL;
+
+async function loadAI() {
+
+  if (landmarker) return;
+
+  $("status").textContent = "Loading facial landmark AI...";
+
+  const vision = await import(
+
+    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/vision_bundle.mjs"
+
+  );
+
+  const fileset =
+
+    await vision.FilesetResolver.forVisionTasks(
+
+      "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/wasm"
+
+    );
+
+  landmarker =
+
+    await vision.FaceLandmarker.createFromOptions(
+
+      fileset, {
+
+        baseOptions: {
+
+          modelAssetPath:
+
+            "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
+
+          delegate: "CPU"
+
+        },
+
+        runningMode: "IMAGE",
+
+        numFaces: 2
+
+      }
+
+    );
+
+}
+
+async function preview(id) {
+
+  const file = $(id).files[0];
+
+  if (!file) throw new Error("Select both photos.");
+
+  const url = URL.createObjectURL(file);
+
+  const img = new Image();
+
+  try {
+
+    img.src = url;
+
+    await img.decode();
+
+    const canvas = $(id + "Canvas");
+
+    const scale = Math.min(
+
+      1, 1024 / Math.max(img.width, img.height)
+
+    );
+
+    canvas.width = Math.round(img.width * scale);
+
+    canvas.height = Math.round(img.height * scale);
+
+    canvas.getContext("2d").drawImage(
+
+      img, 0, 0, canvas.width, canvas.height
+
+    );
+
+    canvas.style.display = "block";
+
+    return canvas;
+
+  } finally {
+
+    URL.revokeObjectURL(url);
+
+  }
+
+}
+
+for (const id of ["source", "target"]) {
+
+  $(id).onchange = async () => {
+
+    $("output").style.display = "none";
+
+    $("save").hidden = true;
+
+    try {
+
+      await preview(id);
+
+      $("status").textContent = "Photo selected.";
+
+    } catch(e) {
+
+      $("status").textContent = e.message;
+
+    }
+
+  };
+
+}
+
+function points(canvas) {
+
+  const faces = landmarker.detect(canvas).faceLandmarks;
+
+  if (faces.length !== 1) {
+
+    throw new Error(
+
+      "Please use a photo containing exactly one face."
+
+    );
+
+  }
+
+  return faces[0].map(p => ({
+
+    x: p.x * canvas.width,
+
+    y: p.y * canvas.height
+
+  }));
+
+}
+
+function eyeGeometry(p) {
+
+  const a = p[33];
+
+  const b = p[263];
+
+  return {
+
+    x: (a.x + b.x) / 2,
+
+    y: (a.y + b.y) / 2,
+
+    distance: Math.hypot(b.x-a.x, b.y-a.y),
+
+    angle: Math.atan2(b.y-a.y, b.x-a.x)
+
+  };
+
+}
+
+function swap(source, target, sp, tp) {
+
+  const out = $("output");
+
+  out.width = target.width;
+
+  out.height = target.height;
+
+  const ctx = out.getContext("2d");
+
+  ctx.drawImage(target, 0, 0);
+
+  const s = eyeGeometry(sp);
+
+  const t = eyeGeometry(tp);
+
+  if (s.distance < 5 || t.distance < 5) {
+
+    throw new Error("Face is too small.");
+
+  }
+
+  const scale = t.distance / s.distance;
+
+  const layer = document.createElement("canvas");
+
+  layer.width = out.width;
+
+  layer.height = out.height;
+
+  const lc = layer.getContext("2d");
+
+  lc.translate(t.x, t.y);
+
+  lc.rotate(t.angle - s.angle);
+
+  lc.scale(scale, scale);
+
+  lc.translate(-s.x, -s.y);
+
+  lc.drawImage(source, 0, 0);
+
+  lc.setTransform(1,0,0,1,0,0);
+
+  const mask = document.createElement("canvas");
+
+  mask.width = out.width;
+
+  mask.height = out.height;
+
+  const mc = mask.getContext("2d");
+
+  const oval = [
+
+    10,338,297,332,284,251,389,356,
+
+    454,323,361,288,397,365,379,378,
+
+    400,377,152,148,176,149,150,136,
+
+    172,58,132,93,234,127,162,21,
+
+    54,103,67,109
+
+  ];
+
+  const center = tp[1];
+
+  mc.beginPath();
+
+  oval.forEach((i,n) => {
+
+    const x = center.x + (tp[i].x-center.x)*0.88;
+
+    const y = center.y + (tp[i].y-center.y)*0.88;
+
+    if(n === 0) mc.moveTo(x,y);
+
+    else mc.lineTo(x,y);
+
+  });
+
+  mc.closePath();
+
+  mc.fillStyle = "white";
+
+  mc.shadowColor = "white";
+
+  mc.shadowBlur = Math.max(3,t.distance*0.08);
+
+  mc.fill();
+
+  lc.globalCompositeOperation = "destination-in";
+
+  lc.drawImage(mask,0,0);
+
+  ctx.drawImage(layer,0,0);
+
+  out.style.display = "block";
+
+  out.toBlob(blob => {
+
+    if (!blob) return;
+
+    if (downloadURL) URL.revokeObjectURL(downloadURL);
+
+    downloadURL = URL.createObjectURL(blob);
+
+    $("save").href = downloadURL;
+
+    $("save").download = "faceswap-result.png";
+
+    $("save").hidden = false;
+
+  }, "image/png");
+
+}
+
+$("generate").onclick = async () => {
+
+  if (!$("consent").checked) {
+
+    $("status").textContent = "Please confirm permission.";
+
+    return;
+
+  }
+
+  $("generate").disabled = true;
+
+  $("save").hidden = true;
+
+  $("output").style.display = "none";
+
+  try {
+
+    const source = await preview("source");
+
+    const target = await preview("target");
+
+    await loadAI();
+
+    $("status").textContent = "Aligning facial landmarks...";
+
+    const sp = points(source);
+
+    const tp = points(target);
+
+    swap(source,target,sp,tp);
+
+    $("status").textContent =
+
+      "Face swap completed!\nProcessed on your device.";
+
+  } catch(e) {
+
+    $("status").textContent = "Error: " + e.message;
+
+  } finally {
+
+    $("generate").disabled = false;
+
+  }
+
+};
+
+</script>
+
+</body>
+
+</html>
