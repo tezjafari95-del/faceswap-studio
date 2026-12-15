@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FaceSwap Studio Neural</title>
+
+<style>
+* {
+  box-sizing: border-box;
+}
+
+body {
+  background: #10111b;
+  color: white;
+  font-family: Arial, sans-serif;
+  max-width: 600px;
+  margin: auto;
+  padding: 20px;
+}
+
+.subtitle {
+  color: #a78bfa;
+}
+
+.panel {
+  background: #202132;
+  padding: 20px;
+  border-radius: 16px;
+  margin: 16px 0;
+}
+
+button, select, .link {
+  display: block;
+  width: 100%;
+  padding: 16px;
+  border: none;
+  border-radius: 12px;
+  font-size: 16px;
+  margin-top: 15px;
+}
+
+button {
+  background: #7c3aed;
+  color: white;
+}
+
+button:disabled {
+  opacity: 0.5;
+}
+
+select {
+  background: #303145;
+  color: white;
+}
+
+input {
+  max-width: 100%;
+}
+
+pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+
+.link {
+  background: #166534;
+  color: white;
+  text-align: center;
+  text-decoration: none;
+}
+</style>
+</head>
+
+<body>
+
+<h1>FaceSwap Studio Neural</h1>
+
+<p class="subtitle">
+V0.6 - Neural Model Loader
+</p>
+
+<div class="panel">
+
+<h3>Neural Engine</h3>
+
+<button id="check">
+Check AI Runtime
+</button>
+
+</div>
+
+<div class="panel">
+
+<h3>Load Neural Model</h3>
+
+<p>Select an authorised ONNX model.</p>
+
+<input id="model"
+type="file"
+accept=".onnx">
+
+<select id="provider">
+<option value="webgpu">
+WebGPU
+</option>
+<option value="wasm">
+CPU / WebAssembly
+</option>
+</select>
+
+<button id="load">
+Load Neural Model
+</button>
+
+<button id="release">
+Release Model Memory
+</button>
+
+</div>
+
+<div class="panel">
+
+<h3>Engine Diagnostics</h3>
+
+<pre id="status">Ready.</pre>
+
+</div>
+
+<div class="panel">
+
+<h3>Working Version</h3>
+
+<a class="link" href="swap-ultra.html">
+Open Ultra V0.4
+</a>
+
+</div>
+
+<script type="module">
+
+const $ = id =>
+  document.getElementById(id);
+
+let ort;
+let session;
+
+function log(message) {
+  $("status").textContent +=
+    message + "\n";
+}
+
+async function runtime() {
+
+  if (ort) return ort;
+
+  log("Loading ONNX Runtime...");
+
+  ort = await import(
+    "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/ort.webgpu.min.mjs"
+  );
+
+  ort.env.wasm.numThreads = 1;
+
+  ort.env.wasm.wasmPaths =
+    "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/";
+
+  log("Runtime loaded successfully.");
+
+  return ort;
+}
+
+$("check").onclick = async () => {
+
+  $("status").textContent = "";
+
+  $("check").disabled = true;
+
+  try {
+
+    log("FaceSwap Neural V0.6");
+
+    log("WebAssembly: " +
+      (typeof WebAssembly !== "undefined"));
+
+    log("WebGPU API: " +
+      !!navigator.gpu);
+
+    await runtime();
+
+    if (navigator.gpu) {
+
+      const adapter =
+        await navigator.gpu.requestAdapter();
+
+      log("GPU adapter: " + !!adapter);
+
+    }
+
+    log("Runtime check completed.");
+
+    log("Ready to load an ONNX model.");
+
+  } catch(e) {
+
+    log("Error: " + e.message);
+
+  } finally {
+
+    $("check").disabled = false;
+
+  }
+
+};
+
+$("load").onclick = async () => {
+
+  const file = $("model").files[0];
+
+  $("status").textContent = "";
+
+  if (!file) {
+
+    log("Please select an ONNX model.");
+
+    return;
+
+  }
+
+  $("load").disabled = true;
+  $("release").disabled = true;
+  $("check").disabled = true;
+
+  try {
+
+    if (session) {
+
+      await session.release();
+
+      session = null;
+
+    }
+
+    await runtime();
+
+    log("Model: " + file.name);
+
+    log("Size: " +
+      (file.size / 1048576).toFixed(2)
+      + " MB");
+
+    const provider =
+      $("provider").value;
+
+    log("Requested provider: " +
+      provider);
+
+    log("Initialising model...");
+
+    const start = performance.now();
+
+    const buffer =
+      await file.arrayBuffer();
+
+    session =
+      await ort.InferenceSession.create(
+        buffer,
+        {
+          executionProviders: [provider],
+          graphOptimizationLevel: "all"
+        }
+      );
+
+    log("Model loaded successfully.");
+
+    log("Load time: " +
+      Math.round(performance.now() - start)
+      + " ms");
+
+    log("\nModel inputs:");
+
+    session.inputNames.forEach(name =>
+      log(name)
+    );
+
+    log("\nModel outputs:");
+
+    session.outputNames.forEach(name =>
+      log(name)
+    );
+
+    log("\nModel initialisation: PASS");
+
+    log("Inference not tested yet.");
+
+  } catch(e) {
+
+    log("Model initialisation: FAIL");
+
+    log("Error: " + e.message);
+
+  } finally {
+
+    $("load").disabled = false;
+    $("release").disabled = false;
+    $("check").disabled = false;
+
+  }
+
+};
+
+$("release").onclick = async () => {
+
+  try {
+
+    if (session) {
+
+      await session.release();
+
+      session = null;
+
+    }
+
+    log("Model session released.");
+
+  } catch(e) {
+
+    log("Error: " + e.message);
+
+  }
+
+};
+
+</script>
+
+</body>
+</html>
