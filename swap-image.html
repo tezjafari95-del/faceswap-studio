@@ -1,0 +1,469 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FaceSwap Neural V0.8</title>
+<style>
+* { box-sizing: border-box; }
+body {
+  background: #10111b;
+  color: white;
+  font-family: Arial, sans-serif;
+  max-width: 600px;
+  margin: auto;
+  padding: 20px;
+}
+.subtitle { color: #a78bfa; }
+.panel {
+  background: #202132;
+  border-radius: 16px;
+  padding: 20px;
+  margin: 16px 0;
+}
+button, select, a {
+  display: block;
+  width: 100%;
+  padding: 16px;
+  border: none;
+  border-radius: 12px;
+  margin-top: 15px;
+  font-size: 16px;
+  color: white;
+}
+button { background: #7c3aed; }
+button:disabled { opacity: .5; }
+select { background: #303145; }
+a {
+  background: #166534;
+  text-align: center;
+  text-decoration: none;
+}
+canvas {
+  width: 100%;
+  border-radius: 12px;
+  margin-top: 15px;
+}
+input { max-width: 100%; }
+pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+[hidden] { display: none !important; }
+</style>
+</head>
+
+<body>
+
+<h1>FaceSwap Neural</h1>
+<p class="subtitle">V0.8 — Neural Image Processing</p>
+
+<div class="panel">
+<h2>Original Photo</h2>
+<input id="photo" type="file" accept="image/*">
+<canvas id="original" hidden></canvas>
+</div>
+
+<div class="panel">
+<h2>Processing Settings</h2>
+
+<label>Processing engine</label>
+
+<select id="provider">
+<option value="webgpu">WebGPU</option>
+<option value="wasm">CPU / WebAssembly</option>
+</select>
+
+<p>Test model: Neural Colour Inversion</p>
+<p>Resolution: 256 × 256</p>
+
+<button id="run">
+Run Neural Image Processing
+</button>
+
+</div>
+
+<div class="panel">
+<h2>Engine Diagnostics</h2>
+<pre id="log">Ready. Select a photo.</pre>
+</div>
+
+<div class="panel">
+<h2>Neural Image Result</h2>
+<canvas id="output" hidden></canvas>
+<a id="save" hidden>Save Test Image</a>
+</div>
+
+<div class="panel">
+<h2>Working Version</h2>
+<a href="swap-ultra.html">Open Ultra V0.4</a>
+</div>
+
+<script type="module">
+
+const $ = id => document.getElementById(id);
+
+const SIZE = 256;
+
+let ort;
+let ready = false;
+let downloadURL;
+
+const MODEL =
+"CAg6eQoZCgNvbmUKBWlucHV0EgZvdXRwdXQiA1N1YhIGaW52ZXJ0Kg0QAUIDb25lSgQAAIA/WiEKBWlucHV0EhgKFggBEhIKAggBCgIIAwoDCIACCgMIgAJiIgoGb3V0cHV0EhgKFggBEhIKAggBCgIIAwoDCIACCgMIgAJCAhAN";
+
+function log(message) {
+  $("log").textContent += message + "\n";
+}
+
+async function loadRuntime() {
+
+  if (ort) return;
+
+  log("Loading ONNX Runtime...");
+
+  ort = await import(
+    "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/ort.webgpu.min.mjs"
+  );
+
+  ort.env.wasm.wasmPaths =
+    "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/";
+
+  ort.env.wasm.numThreads = 1;
+
+  log("Runtime loaded.");
+
+}
+
+$("photo").onchange = async () => {
+
+  ready = false;
+
+  $("output").hidden = true;
+  $("save").hidden = true;
+  $("original").hidden = true;
+
+  const file = $("photo").files[0];
+
+  if (!file) return;
+
+  const url = URL.createObjectURL(file);
+
+  try {
+
+    const img = new Image();
+
+    img.src = url;
+
+    await img.decode();
+
+    const canvas = $("original");
+
+    canvas.width = SIZE;
+    canvas.height = SIZE;
+
+    const ctx = canvas.getContext("2d");
+
+    const side = Math.min(
+      img.width, img.height
+    );
+
+    ctx.drawImage(
+      img,
+      (img.width-side)/2,
+      (img.height-side)/2,
+      side, side,
+      0, 0, SIZE, SIZE
+    );
+
+    canvas.hidden = false;
+
+    ready = true;
+
+    $("log").textContent =
+      "Photo loaded successfully.\n" +
+      "Centre crop: 256 x 256.\n" +
+      "Ready for neural processing.\n";
+
+  } catch(error) {
+
+    $("log").textContent =
+      "Photo error: " + error.message;
+
+  } finally {
+
+    URL.revokeObjectURL(url);
+
+  }
+
+};
+
+function imageToTensor() {
+
+  const pixels = $("original")
+    .getContext("2d")
+    .getImageData(0,0,SIZE,SIZE).data;
+
+  const count = SIZE * SIZE;
+
+  const data = new Float32Array(count*3);
+
+  for(let i=0;i<count;i++) {
+
+    data[i] = pixels[i*4]/255;
+
+    data[count+i] =
+      pixels[i*4+1]/255;
+
+    data[count*2+i] =
+      pixels[i*4+2]/255;
+
+  }
+
+  return new ort.Tensor(
+    "float32",
+    data,
+    [1,3,SIZE,SIZE]
+  );
+
+}
+
+function tensorToImage(data) {
+
+  const canvas = $("output");
+
+  canvas.width = SIZE;
+  canvas.height = SIZE;
+
+  const ctx = canvas.getContext("2d");
+
+  const image = ctx.createImageData(
+    SIZE,SIZE
+  );
+
+  const count = SIZE*SIZE;
+
+  const clamp = value =>
+    Math.max(0,Math.min(255,value));
+
+  for(let i=0;i<count;i++) {
+
+    image.data[i*4] =
+      clamp(data[i]*255);
+
+    image.data[i*4+1] =
+      clamp(data[count+i]*255);
+
+    image.data[i*4+2] =
+      clamp(data[count*2+i]*255);
+
+    image.data[i*4+3] = 255;
+
+  }
+
+  ctx.putImageData(image,0,0);
+
+  canvas.hidden = false;
+
+}
+
+async function runModel(bytes,tensor,provider) {
+
+  let session;
+  let results;
+
+  try {
+
+    session = await ort.InferenceSession.create(
+      bytes,
+      {
+        executionProviders: [provider],
+        graphOptimizationLevel: "all"
+      }
+    );
+
+    const start = performance.now();
+
+    results = await session.run({
+      input: tensor
+    });
+
+    const output = results.output;
+
+    const data = Float32Array.from(
+      await output.getData()
+    );
+
+    log("Inference time: " +
+      (performance.now()-start).toFixed(2) +
+      " ms");
+
+    return data;
+
+  } finally {
+
+    if(results) {
+      Object.values(results).forEach(
+        result => result.dispose?.()
+      );
+    }
+
+    if(session) await session.release();
+
+  }
+
+}
+
+$("run").onclick = async () => {
+
+  if(!ready) {
+
+    $("log").textContent =
+      "Please select a photo first.";
+
+    return;
+
+  }
+
+  $("run").disabled = true;
+  $("photo").disabled = true;
+  $("provider").disabled = true;
+  $("output").hidden = true;
+  $("save").hidden = true;
+
+  $("log").textContent =
+    "FaceSwap Neural V0.8\n\n";
+
+  let tensor;
+
+  try {
+
+    await loadRuntime();
+
+    const bytes = Uint8Array.from(
+      atob(MODEL),
+      c => c.charCodeAt(0)
+    );
+
+    log("Built-in ONNX model ready.");
+
+    tensor = imageToTensor();
+
+    log("Image-to-tensor: PASS");
+
+    log("Input shape: 1 x 3 x 256 x 256");
+
+    log("Input values: " +
+      tensor.data.length);
+
+    let provider = $("provider").value;
+
+    let data;
+
+    try {
+
+      data = await runModel(
+        bytes,tensor,provider
+      );
+
+    } catch(error) {
+
+      if(provider !== "webgpu")
+        throw error;
+
+      log("WebGPU failed: " + error.message);
+
+      log("Trying CPU fallback...");
+
+      provider = "wasm";
+
+      data = await runModel(
+        bytes,tensor,provider
+      );
+
+    }
+
+    log("Requested provider: " + provider);
+
+    log("Neural inference: PASS");
+
+    let maxError = 0;
+
+    if(data.length !== tensor.data.length)
+      throw new Error("Unexpected output size.");
+
+    for(let i=0;i<data.length;i++) {
+
+      if(!Number.isFinite(data[i]))
+        throw new Error("Invalid model output.");
+
+      maxError = Math.max(
+        maxError,
+        Math.abs(
+          data[i]-(1-tensor.data[i])
+        )
+      );
+
+    }
+
+    log("Maximum numerical error: " +
+      maxError.toFixed(6));
+
+    if(maxError > 0.001)
+      throw new Error("Accuracy test failed.");
+
+    log("Image accuracy test: PASS");
+
+    tensorToImage(data);
+
+    log("Tensor-to-image: PASS");
+
+    const blob = await new Promise(
+      resolve => $("output").toBlob(
+        resolve,"image/png"
+      )
+    );
+
+    if(blob) {
+
+      if(downloadURL)
+        URL.revokeObjectURL(downloadURL);
+
+      downloadURL = URL.createObjectURL(blob);
+
+      $("save").href = downloadURL;
+
+      $("save").download =
+        "neural-image-test.png";
+
+      $("save").hidden = false;
+
+    }
+
+    log("\nIMAGE PROCESSING: PASS");
+
+    log("Processed locally on your device.");
+
+    log("Diagnostics completed.");
+
+  } catch(error) {
+
+    log("ERROR: " + error.message);
+
+  } finally {
+
+    tensor?.dispose?.();
+
+    $("run").disabled = false;
+    $("photo").disabled = false;
+    $("provider").disabled = false;
+
+  }
+
+};
+
+</script>
+</body>
+</html>
