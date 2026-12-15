@@ -1,1 +1,55 @@
 
+const radius = Math.max(
+  1, Math.round(eyeDistance *
+  (0.015 + softness * 0.14))
+);
+
+sc.drawImage(mask, 0, 0);
+
+const pixels = sc.getImageData(0, 0, W, H);
+const data = pixels.data;
+const alphaValues = new Float32Array(W * H);
+const temp = new Float32Array(W * H);
+
+for (let i = 0; i < alphaValues.length; i++) {
+  alphaValues[i] = data[i * 4 + 3];
+}
+
+for (let y = 0; y < H; y++) {
+  let sum = 0;
+  for (let k = -radius; k <= radius; k++) {
+    sum += alphaValues[y * W +
+      Math.max(0, Math.min(W - 1, k))];
+  }
+
+  for (let x = 0; x < W; x++) {
+    temp[y * W + x] = sum / (radius * 2 + 1);
+
+    sum += alphaValues[y * W +
+      Math.min(W - 1, x + radius + 1)];
+
+    sum -= alphaValues[y * W +
+      Math.max(0, x - radius)];
+  }
+}
+
+for (let x = 0; x < W; x++) {
+  let sum = 0;
+  for (let k = -radius; k <= radius; k++) {
+    sum += temp[Math.max(0,
+      Math.min(H - 1, k)) * W + x];
+  }
+
+  for (let y = 0; y < H; y++) {
+    data[(y * W + x) * 4 + 3] =
+      sum / (radius * 2 + 1);
+
+    sum += temp[Math.min(H - 1,
+      y + radius + 1) * W + x];
+
+    sum -= temp[Math.max(0,
+      y - radius) * W + x];
+  }
+}
+
+sc.putImageData(pixels, 0, 0);
