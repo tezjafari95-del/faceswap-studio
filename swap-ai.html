@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FaceSwap Studio AI</title>
+
+<style>
+* { box-sizing: border-box; }
+
+body {
+  background: #10111b;
+  color: white;
+  font-family: Arial, sans-serif;
+  max-width: 600px;
+  margin: auto;
+  padding: 24px;
+}
+
+h1 { font-size: 28px; }
+
+.subtitle { color: #a78bfa; }
+
+.panel {
+  background: #202132;
+  padding: 20px;
+  border-radius: 16px;
+  margin: 18px 0;
+}
+
+button {
+  background: #7c3aed;
+  color: white;
+  border: none;
+  border-radius: 12px;
+  padding: 18px;
+  width: 100%;
+  font-size: 17px;
+  margin-top: 12px;
+}
+
+button:disabled { opacity: 0.5; }
+
+pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+
+a { color: #a78bfa; }
+</style>
+</head>
+
+<body>
+
+<h1>FaceSwap Studio AI</h1>
+
+<p class="subtitle">
+V0.5 — Neural Engine Test
+</p>
+
+<div class="panel">
+<h3>Local AI Diagnostics</h3>
+
+<button id="test">
+Run Neural Engine Test
+</button>
+
+<pre id="status">Ready to test.</pre>
+</div>
+
+<div class="panel">
+<h3>Working Version</h3>
+<a href="swap-ultra.html">
+Open Ultra V0.4
+</a>
+</div>
+
+<script type="module">
+
+const status = document.getElementById("status");
+const button = document.getElementById("test");
+
+function log(message) {
+  status.textContent += message + "\n";
+}
+
+function varint(n) {
+  const bytes = [];
+  while (n > 127) {
+    bytes.push((n & 127) | 128);
+    n >>>= 7;
+  }
+  bytes.push(n);
+  return bytes;
+}
+
+function numberField(id, n) {
+  return [...varint(id * 8), ...varint(n)];
+}
+
+function field(id, bytes) {
+  return [
+    ...varint(id * 8 + 2),
+    ...varint(bytes.length),
+    ...bytes
+  ];
+}
+
+function str(id, value) {
+  return field(
+    id,
+    new TextEncoder().encode(value)
+  );
+}
+
+function valueInfo(name) {
+  const dimension = numberField(1, 4);
+  const shape = field(1, dimension);
+
+  const tensor = [
+    ...numberField(1, 1),
+    ...field(2, shape)
+  ];
+
+  return [
+    ...str(1, name),
+    ...field(2, field(1, tensor))
+  ];
+}
+
+function createTestModel() {
+
+  const node = [
+    ...str(1, "X"),
+    ...str(2, "Y"),
+    ...str(4, "Relu")
+  ];
+
+  const graph = [
+    ...field(1, node),
+    ...str(2, "NeuralTest"),
+    ...field(11, valueInfo("X")),
+    ...field(12, valueInfo("Y"))
+  ];
+
+  return new Uint8Array([
+    ...numberField(1, 8),
+    ...field(7, graph),
+    ...field(8, numberField(2, 13))
+  ]);
+}
+
+async function testBackend(ort, backend) {
+
+  let session;
+
+  try {
+
+    log("\nTesting " + backend + "...");
+
+    const start = performance.now();
+
+    session = await ort.InferenceSession.create(
+      createTestModel(),
+      {
+        executionProviders: [backend]
+      }
+    );
+
+    const input = new ort.Tensor(
+      "float32",
+      Float32Array.from([-2, -1, 1, 2]),
+      [4]
+    );
+
+    const result = await session.run({
+      X: input
+    });
+
+    const values = Array.from(result.Y.data);
+
+    const passed =
+      values.join(",") === "0,0,1,2";
+
+    const elapsed = Math.round(
+      performance.now() - start
+    );
+
+    log("Output: " + values.join(", "));
+    log("Expected: 0, 0, 1, 2");
+    log("Result: " + (passed ? "PASS" : "FAIL"));
+    log("Total time: " + elapsed + " ms");
+
+    input.dispose();
+    result.Y.dispose();
+
+    return passed;
+
+  } catch(error) {
+
+    log("Result: FAIL");
+    log(error.message);
+
+    return false;
+
+  } finally {
+
+    if (session) {
+      await session.release();
+    }
+
+  }
+}
+
+button.onclick = async () => {
+
+  button.disabled = true;
+  status.textContent = "";
+
+  try {
+
+    log("FaceSwap Studio AI V0.5");
+    log("Starting diagnostics...");
+    log("WebGPU API: " + !!navigator.gpu);
+    log("WebAssembly: " +
+      (typeof WebAssembly !== "undefined"));
+
+    log("\nLoading ONNX Runtime...");
+
+    const ort = await import(
+      "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/ort.webgpu.min.mjs"
+    );
+
+    ort.env.wasm.wasmPaths =
+      "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/";
+
+    ort.env.wasm.numThreads = 1;
+
+    log("Runtime loaded.");
+
+    const wasm = await testBackend(ort, "wasm");
+
+    let gpu = false;
+
+    if (navigator.gpu) {
+
+      const adapter =
+        await navigator.gpu.requestAdapter();
+
+      log("\nGPU adapter: " + !!adapter);
+
+      if (adapter) {
+        gpu = await testBackend(ort, "webgpu");
+      }
+
+    }
+
+    log("\n--- FINAL RESULTS ---");
+    log("CPU inference: " +
+      (wasm ? "PASS" : "FAIL"));
+
+    log("WebGPU inference request: " +
+      (gpu ? "PASS" : "NOT VERIFIED"));
+
+    log("\nDiagnostics completed.");
+
+  } catch(error) {
+
+    log("\nERROR: " + error.message);
+
+  } finally {
+
+    button.disabled = false;
+
+  }
+};
+
+</script>
+</body>
+</html>
