@@ -1,0 +1,410 @@
+ 
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FaceSwap Neural V0.7</title>
+<style>
+* { box-sizing: border-box; }
+body {
+  background: #10111b;
+  color: white;
+  font-family: Arial, sans-serif;
+  max-width: 600px;
+  margin: auto;
+  padding: 20px;
+}
+.subtitle { color: #a78bfa; }
+.panel {
+  background: #202132;
+  padding: 20px;
+  border-radius: 16px;
+  margin: 16px 0;
+}
+button, select, textarea, a {
+  width: 100%;
+  padding: 16px;
+  border: none;
+  border-radius: 12px;
+  margin-top: 12px;
+  font-size: 16px;
+}
+button {
+  background: #7c3aed;
+  color: white;
+}
+button:disabled { opacity: 0.5; }
+select, textarea {
+  background: #303145;
+  color: white;
+}
+input { max-width: 100%; }
+a {
+  display: block;
+  background: #166534;
+  color: white;
+  text-align: center;
+  text-decoration: none;
+}
+pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+</style>
+</head>
+<body>
+
+<h1>FaceSwap Neural</h1>
+<p class="subtitle">V0.7 — Neural Inference Engine</p>
+
+<div class="panel">
+<h2>Load Neural Model</h2>
+<p>Select your authorised ONNX model.</p>
+
+<input type="file" id="model" accept=".onnx">
+
+<select id="provider">
+<option value="webgpu">WebGPU</option>
+<option value="wasm">CPU / WebAssembly</option>
+</select>
+
+<button id="load">Load Neural Model</button>
+</div>
+
+<div class="panel">
+<h2>Neural Inference Test</h2>
+
+<label>Input values</label>
+<textarea id="values">-2,-1,1,2</textarea>
+
+<label>Input dimensions</label>
+<textarea id="shape">1,4</textarea>
+
+<button id="run" disabled>
+Run Neural Inference
+</button>
+
+<button id="release">
+Release Model Memory
+</button>
+</div>
+
+<div class="panel">
+<h2>Engine Diagnostics</h2>
+<pre id="log">Ready to load model.</pre>
+</div>
+
+<div class="panel">
+<h2>Working Version</h2>
+<a href="swap-ultra.html">Open Ultra V0.4</a>
+</div>
+
+<script type="module">
+
+const $ = id => document.getElementById(id);
+
+let ort;
+let session;
+let modelBytes;
+let activeProvider;
+let busy = false;
+
+function log(message) {
+  $("log").textContent += message + "\n";
+}
+
+function lock(value) {
+  busy = value;
+  $("load").disabled = value;
+  $("release").disabled = value;
+  $("run").disabled = value || !session;
+  $("model").disabled = value;
+  $("provider").disabled = value;
+}
+
+async function loadRuntime() {
+  if (ort) return;
+
+  log("Loading ONNX Runtime...");
+
+  ort = await import(
+    "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/ort.webgpu.min.mjs"
+  );
+
+  ort.env.wasm.wasmPaths =
+    "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/";
+
+  ort.env.wasm.numThreads = 1;
+
+  log("Runtime loaded.");
+}
+
+async function createSession(provider) {
+
+  if (session) {
+    await session.release();
+    session = null;
+  }
+
+  session = await ort.InferenceSession.create(
+    modelBytes,
+    {
+      executionProviders: [provider],
+      graphOptimizationLevel: "all"
+    }
+  );
+
+  activeProvider = provider;
+}
+
+$("load").onclick = async () => {
+
+  if (busy) return;
+
+  const file = $("model").files[0];
+
+  if (!file) {
+    $("log").textContent = "Select an ONNX model first.";
+    return;
+  }
+
+  lock(true);
+
+  $("log").textContent =
+    "FaceSwap Neural V0.7\n\n";
+
+  try {
+
+    await loadRuntime();
+
+    modelBytes = new Uint8Array(
+      await file.arrayBuffer()
+    );
+
+    log("Model: " + file.name);
+
+    log("Size: " +
+      (file.size / 1048576).toFixed(4) + " MB");
+
+    const start = performance.now();
+
+    try {
+
+      await createSession($("provider").value);
+
+    } catch (error) {
+
+      if ($("provider").value !== "webgpu")
+        throw error;
+
+      log("WebGPU loading failed.");
+      log("Trying CPU fallback...");
+
+      await createSession("wasm");
+    }
+
+    log("Requested provider: " + activeProvider);
+
+    log("Load time: " +
+      Math.round(performance.now() - start) +
+      " ms");
+
+    log("\nModel inputs:");
+
+    session.inputNames.forEach(name => log(name));
+
+    log("\nModel outputs:");
+
+    session.outputNames.forEach(name => log(name));
+
+    const metadata = session.inputMetadata?.[0];
+
+    const dims = metadata?.shape ||
+      metadata?.dimensions;
+
+    if (
+      Array.isArray(dims) &&
+      dims.every(d => Number.isInteger(d) && d > 0)
+    ) {
+      $("shape").value = dims.join(",");
+    }
+
+    log("\nModel initialisation: PASS");
+    log("Ready for inference.");
+
+  } catch (error) {
+
+    log("ERROR: " + error.message);
+
+  } finally {
+
+    lock(false);
+  }
+};
+
+$("run").onclick = async () => {
+
+  if (busy || !session) return;
+
+  lock(true);
+
+  try {
+
+    if (session.inputNames.length !== 1) {
+      throw new Error(
+        "This test supports single-input models only."
+      );
+    }
+
+    const values = $("values").value
+      .split(",").map(v => Number(v.trim()));
+
+    const shape = $("shape").value
+      .split(",").map(v => Number(v.trim()));
+
+    if (!values.every(Number.isFinite)) {
+      throw new Error("Invalid input values.");
+    }
+
+    if (!shape.every(
+      v => Number.isInteger(v) && v > 0
+    )) {
+      throw new Error("Invalid dimensions.");
+    }
+
+    const expected = shape.reduce(
+      (a,b) => a*b, 1
+    );
+
+    if (expected !== values.length) {
+      throw new Error(
+        "Input dimensions do not match value count."
+      );
+    }
+
+    const tensor = new ort.Tensor(
+      "float32",
+      Float32Array.from(values),
+      shape
+    );
+
+    const feeds = {
+      [session.inputNames[0]]: tensor
+    };
+
+    log("\n--- INFERENCE TEST ---");
+    log("Input: " + values.join(", "));
+    log("Shape: " + shape.join(" x "));
+
+    const start = performance.now();
+
+    let results;
+
+    try {
+
+      results = await session.run(feeds);
+
+    } catch (error) {
+
+      if (activeProvider !== "webgpu")
+        throw error;
+
+      log("WebGPU inference failed.");
+      log("Switching to CPU...");
+
+      await createSession("wasm");
+
+      results = await session.run(feeds);
+    }
+
+    const elapsed = performance.now() - start;
+
+    for (const name of Object.keys(results)) {
+
+      const result = results[name];
+
+      const data = await result.getData();
+
+      log("\nOutput name: " + name);
+
+      log("Output type: " + result.type);
+
+      log("Output shape: " +
+        result.dims.join(" x "));
+
+      log("Output: " +
+        Array.from(data.slice(0,32)).join(", "));
+
+      if (data.length > 32)
+        log("Showing first 32 values.");
+
+      if (
+        values.length === 4 &&
+        values.join(",") === "-2,-1,1,2"
+      ) {
+
+        const expected = [0,0,1,2];
+
+        const pass =
+          data.length === 4 &&
+          expected.every(
+            (v,i) => Math.abs(Number(data[i])-v)<0.0001
+          );
+
+        log("ReLU test: " + (pass ? "PASS" : "FAIL"));
+      }
+
+      result.dispose?.();
+    }
+
+    tensor.dispose?.();
+
+    log("\nInference execution: PASS");
+
+    log("Requested provider: " + activeProvider);
+
+    log("Execution time: " +
+      elapsed.toFixed(2) + " ms");
+
+    log("Diagnostics completed.");
+
+  } catch (error) {
+
+    log("Inference error: " + error.message);
+
+  } finally {
+
+    lock(false);
+  }
+};
+
+$("release").onclick = async () => {
+
+  if (busy) return;
+
+  lock(true);
+
+  try {
+
+    if (session) await session.release();
+
+    session = null;
+    modelBytes = null;
+
+    log("\nModel memory released.");
+
+  } catch (error) {
+
+    log(error.message);
+
+  } finally {
+
+    lock(false);
+  }
+};
+
+</script>
+</body>
+</html>
