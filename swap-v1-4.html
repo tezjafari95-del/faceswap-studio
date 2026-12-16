@@ -1,0 +1,160 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FaceSwap Studio V1.3 beta</title><style>body{background:#12131f;color:white;font:16px Arial;max-width:650px;margin:auto;padding:20px}section{background:#202132;padding:16px;border-radius:14px;margin:16px 0}label{display:block;margin:12px 0}input{max-width:100%}button,a.save{display:block;background:#7c3aed;color:white;padding:16px;border:0;border-radius:10px;width:100%;box-sizing:border-box;text-align:center;margin:12px 0;font-size:16px}button:disabled{opacity:.5}[hidden]{display:none!important}canvas{width:100%;height:auto}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style><h1>FaceSwap Studio</h1><p>V1.3 beta · Local photo processing</p><section><label>Source identity photo <input id="src" type="file" accept="image/*"></label><label>Target photo <input id="dst" type="file" accept="image/*"></label><label>Face detector (det_10g.onnx) <input id="det" type="file" accept=".onnx"></label><label>Recognition (w600k_r50.onnx) <input id="rec" type="file" accept=".onnx"></label><label>Swap model (inswapper_128_fp16.onnx) <input id="swap" type="file" accept=".onnx"></label><label><input type="checkbox" id="consent"> I have permission to edit both photos.</label><button id="runtime">Load AI runtime</button><button id="restore" hidden>Restore preparation</button><button id="run" disabled>Prepare faces</button><button id="clear">Clear temporary data / restart</button><pre id="log">Ready. Use clear photos with one face each.</pre></section><section><h2>Target before</h2><canvas id="before"></canvas><h2>Edited result</h2><canvas id="after"></canvas><a class="save" id="save" hidden download="AI-edited-face.png">Save edited photo</a></section><script>
+const $=id=>document.getElementById(id), log=s=>{$('log').textContent+='\n'+s;try{localStorage.setItem('swap12log',$('log').textContent)}catch{}};
+try{const previous=localStorage.getItem('swap12log');if(previous)$('log').textContent='Previous run (including last saved checkpoint):\n'+previous}catch{}
+let restoredData=null;
+$('runtime').onclick=async()=>{ $('runtime').disabled=true;try{await checkpoint('Loading AI runtime');if(!window.ort)await new Promise((resolve,reject)=>{const script=document.createElement('script');script.src='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/ort.webgpu.min.js';script.onload=resolve;script.onerror=()=>{script.remove();reject(Error('Runtime download failed'))};document.head.appendChild(script)});await checkpoint('AI runtime loaded');$('run').disabled=second&&!restoredData;}catch(e){log('ERROR: '+e.message);$('runtime').disabled=false}};
+$('restore').onclick=async()=>{try{await checkpoint('Restoring saved preparation');restoredData=await read();if(!restoredData)throw Error('No saved preparation. Use restart.');await checkpoint('Preparation restored');$('run').disabled=!window.ort;}catch(e){log('ERROR: '+e.message)}};
+const pause=()=>new Promise(r=>setTimeout(r,150));
+async function checkpoint(s){log(s);await pause()}
+
+const canvas=(w,h)=>Object.assign(document.createElement('canvas'),{width:w,height:h});
+async function photo(file){const url=URL.createObjectURL(file);try{const im=new Image();im.src=url;await im.decode();const s=Math.min(1,1024/Math.max(im.width,im.height));const c=canvas(Math.round(im.width*s),Math.round(im.height*s));c.getContext('2d').drawImage(im,0,0,c.width,c.height);return c}finally{URL.revokeObjectURL(url)}}
+function tensor(c,mean,scale){const p=c.getContext('2d').getImageData(0,0,c.width,c.height).data,n=c.width*c.height,a=new Float32Array(n*3);for(let i=0;i<n;i++)for(let k=0;k<3;k++)a[k*n+i]=(p[i*4+k]-mean)/scale;return new ort.Tensor('float32',a,[1,3,c.height,c.width])}
+async function session(file,backend){await checkpoint('Loading '+file.name+' ('+backend+')');return ort.InferenceSession.create(await file.arrayBuffer(),{executionProviders:[backend],graphOptimizationLevel:'all'})}
+async function detect(s,c){const size=640,ratio=Math.min(size/c.width,size/c.height),d=canvas(size,size);d.getContext('2d').drawImage(c,0,0,Math.round(c.width*ratio),Math.round(c.height*ratio));await checkpoint('Running face detector');const t=tensor(d,127.5,128);let out;try{out=await s.run({[s.inputNames[0]]:t});let best=null;const names=s.outputNames;for(let j=0;j<3;j++){const stride=[8,16,32][j],grid=size/stride,score=out[names[j]].data,kps=out[names[j+6]].data;if(score.length!==grid*grid*2||kps.length!==score.length*10)throw Error('Unexpected detector output shape');for(let i=0;i<score.length;i++){if(score[i]<0.5||best&&score[i]<=best.score)continue;const x=Math.floor(i/2)%grid*stride,y=Math.floor(Math.floor(i/2)/grid)*stride;best={score:score[i],pts:Array.from({length:5},(_,k)=>[(x+kps[i*10+k*2]*stride)/ratio,(y+kps[i*10+k*2+1]*stride)/ratio])}}}if(!best)throw Error('No face detected');log('Face confidence '+best.score.toFixed(3));return best.pts}finally{t.dispose();if(out)Object.values(out).forEach(x=>x.dispose())}}
+function align(c,pts,size){const ref=[[38.2946,51.6963],[73.5318,51.5014],[56.0252,71.7366],[41.5493,92.3655],[70.7299,92.2041]].map(([x,y])=>size===128?[x+8,y]:[x,y]);let sx=0,sy=0,dx=0,dy=0;for(let i=0;i<5;i++){sx+=pts[i][0]/5;sy+=pts[i][1]/5;dx+=ref[i][0]/5;dy+=ref[i][1]/5}let a=0,b=0,n=0;for(let i=0;i<5;i++){let x=pts[i][0]-sx,y=pts[i][1]-sy,u=ref[i][0]-dx,v=ref[i][1]-dy;a+=x*u+y*v;b+=x*v-y*u;n+=x*x+y*y}if(n<1)throw Error('Invalid landmarks');a/=n;b/=n;const m=new DOMMatrix([a,b,-b,a,dx-a*sx+b*sy,dy-b*sx-a*sy]);const out=canvas(size,size),ctx=out.getContext('2d');ctx.setTransform(m);ctx.drawImage(c,0,0);return {out,m}}
+function norm(a){const n=Math.hypot(...a);if(!n||!Number.isFinite(n))throw Error('Invalid identity vector');return Float32Array.from(a,x=>x/n)}
+function half(v){const s=v&32768?-1:1,e=(v>>10)&31,f=v&1023;return s*(e===0?f*2**-24:e===31?NaN:(1+f/1024)*2**(e-15))}
+function matrix(buf) {
+const b = new Uint8Array(buf);
+let p = 0;
+
+function v() {
+let n = 0, s = 0;
+while (p < b.length) {
+const x = b[p++];
+n += (x & 127) * 2 ** s;
+if (!(x & 128)) return n;
+s += 7;
+if (s > 63) throw Error('Invalid protobuf');
+}
+throw Error('Truncated protobuf');
+}
+
+function scan(start, end, fn) {
+p = start;
+while (p < end) {
+const tag = v();
+const w = tag % 8;
+const k = Math.floor(tag / 8);
+let a = p, z;
+
+if (w === 2) {
+const len = v();
+a = p;
+z = p + len;
+} else if (w === 0) {
+v();
+z = p;
+} else if (w === 5) {
+z = p + 4;
+} else if (w === 1) {
+z = p + 8;
+} else {
+throw Error('Unsupported protobuf');
+}
+
+if (z > end) throw Error('Invalid protobuf length');
+fn(k, w, a, z);
+p = z;
+}
+}
+
+let found;
+
+scan(0, b.length, (k, w, a, z) => {
+if (k !== 7) return;
+
+scan(a, z, (k, w, a, z) => {
+if (k !== 5) return;
+
+let name = '', raw, dtype;
+const dims = [], floats = [], ints = [];
+
+scan(a, z, (k, w, a, z) => {
+if (k === 8 && w === 2) {
+name = new TextDecoder().decode(b.subarray(a, z));
+}
+if (k === 2 && w === 0) {
+p = a;
+dtype = v();
+}
+if (k === 1) {
+p = a;
+while (p < z) dims.push(v());
+}
+if (k === 9 && w === 2) raw = [a, z];
+if (k === 4 && (w === 2 || w === 5)) {
+floats.push([a, z]);
+}
+if (k === 5 && (w === 2 || w === 0)) {
+ints.push([a, z]);
+}
+});
+
+if (name !== 'buff2fs') return;
+
+if (dims.length !== 2 ||
+dims[0] !== 512 || dims[1] !== 512) {
+throw Error('Unexpected identity matrix shape');
+}
+
+const arr = new Float32Array(512 * 512);
+let i = 0;
+
+log('Matrix data type: ' + dtype);
+
+if (raw) {
+const d = new DataView(buf, raw[0], raw[1] - raw[0]);
+
+if (dtype === 1 && d.byteLength === arr.length * 4) {
+for (i = 0; i < arr.length; i++) {
+arr[i] = d.getFloat32(i * 4, true);
+}
+} else if (dtype === 10 && d.byteLength === arr.length * 2) {
+for (i = 0; i < arr.length; i++) {
+arr[i] = half(d.getUint16(i * 2, true));
+}
+} else {
+throw Error('Unsupported raw matrix format');
+}
+} else if (dtype === 1 && floats.length) {
+for (const [a, z] of floats) {
+const d = new DataView(buf, a, z - a);
+for (let j = 0; j < d.byteLength; j += 4) {
+arr[i++] = d.getFloat32(j, true);
+}
+}
+} else if (dtype === 10 && ints.length) {
+for (const [a, z] of ints) {
+p = a;
+while (p < z) arr[i++] = half(v() & 65535);
+}
+} else {
+throw Error('Unsupported matrix encoding: ' + dtype);
+}
+
+if (i !== arr.length || arr.some(x => !Number.isFinite(x))) {
+throw Error('Invalid identity matrix');
+}
+
+found = arr;
+log('Identity matrix decoded successfully');
+});
+});
+
+if (!found) throw Error('Identity matrix not found');
+return found;
+}
+function transform(e,m){const a=new Float32Array(512);for(let j=0;j<512;j++)for(let i=0;i<512;i++)a[j]+=e[i]*m[i*512+j];return norm(a)}
+async function withSession(file,backend,fn){let s;try{s=await session(file,backend);return await fn(s)}finally{if(s)await s.release();await checkpoint('Model session released')}}
+$('run').onclick=async()=>{const ids=['src','dst','det','rec'];if(ids.some(x=>!$(x).files[0])||!$('consent').checked){alert('Select both photos, both preparation models and confirm permission.');return} for(const id of ['det','rec']){if(!$(id).files[0].name.toLowerCase().endsWith('.onnx')){alert('Select an ONNX model for '+id);return}} $('run').disabled=true;$('save').hidden=true;$('log').textContent='Starting V1.3 beta';try{ort.env.wasm.numThreads=1;ort.env.wasm.wasmPaths='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/';const f=id=>$(id).files[0];await checkpoint('Decoding source photo');const src=await photo(f('src'));await checkpoint('Decoding target photo');const dst=await photo(f('dst'));await checkpoint('Photos resized');$('before').width=dst.width;$('before').height=dst.height;$('before').getContext('2d').drawImage(dst,0,0);let pts;const detectBoth=async s=>[await detect(s,src),await detect(s,dst)];pts=await withSession(f('det'),'wasm',detectBoth);const source=align(src,pts[0],112),target=align(dst,pts[1],128);const emb=await withSession(f('rec'),'wasm',async s=>{await checkpoint('Running recognition inference');const t=tensor(source.out,127.5,127.5);let o;try{o=await s.run({[s.inputNames[0]]:t});const a=o[s.outputNames[0]].data;if(a.length!==512)throw Error('Unexpected embedding size');return norm(a)}finally{t.dispose();if(o)Object.values(o).forEach(x=>x.dispose())}});log('Identity extracted');const data={embedding:Array.from(emb),dst:dst.toDataURL('image/png'),target:target.out.toDataURL('image/png'),m:[target.m.a,target.m.b,target.m.c,target.m.d,target.m.e,target.m.f]};await store(data);await checkpoint('Preparation saved. Opening fresh page');location.replace(location.pathname+'?stage=2');}catch(e){log('ERROR: '+e.message)}finally{$('run').disabled=false}};
+
+function db(){return new Promise((resolve,reject)=>{const r=indexedDB.open('faceswap12',1);r.onupgradeneeded=()=>r.result.createObjectStore('temp');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)})}
+async function store(value){const d=await db();try{await new Promise((resolve,reject)=>{const t=d.transaction('temp','readwrite');if(value===null)t.objectStore('temp').delete('job');else t.objectStore('temp').put(value,'job');t.oncomplete=resolve;t.onerror=()=>reject(t.error);t.onabort=()=>reject(t.error)})}finally{d.close()}}
+async function read(){const d=await db();try{return await new Promise((resolve,reject)=>{const r=d.transaction('temp').objectStore('temp').get('job');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)})}finally{d.close()}}
+async function restore(url){const i=new Image();i.src=url;await i.decode();const c=canvas(i.width,i.height);c.getContext('2d').drawImage(i,0,0);return c}
+$('clear').onclick=async()=>{try{await store(null);localStorage.removeItem('swap12log');location.replace(location.pathname)}catch(e){log(e.message)}};
+const second=new URLSearchParams(location.search).get('stage')==='2';
+if(!second){$('swap').parentElement.hidden=true;}else{$('restore').hidden=false;for(const id of ['src','dst','det','rec'])$(id).parentElement.hidden=true;$('run').textContent='Generate face swap (stage 2)';$('run').onclick=async()=>{if(!$('consent').checked||!$('swap').files[0]?.name.toLowerCase().endsWith('.onnx')){alert('Select the FP16 swap model and confirm permission.');return}$('run').disabled=true;try{ort.env.wasm.numThreads=1;ort.env.wasm.wasmPaths='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/';const data=restoredData;if(!data)throw Error('No saved preparation. Use restart.');const dst=await restore(data.dst),target={out:await restore(data.target),m:new DOMMatrix(data.m)};const emb=Float32Array.from(data.embedding);$('before').width=dst.width;$('before').height=dst.height;$('before').getContext('2d').drawImage(dst,0,0);await checkpoint('Stage 2: reading swap model');let buf=await $('swap').files[0].arrayBuffer();await checkpoint('Decoding identity matrix');const latent=transform(emb,matrix(buf));log('Identity mapped');let s;try{await checkpoint('Initialising swap model');s=await ort.InferenceSession.create(buf,{executionProviders:['webgpu'],graphOptimizationLevel:'all'});buf=null;const t=tensor(target.out,0,255),e=new ort.Tensor('float32',latent,[1,512]);let o;try{await checkpoint('Running swap inference');o=await s.run({target:t,source:e});const a=o[s.outputNames[0]].data;if(a.length!==3*128*128)throw Error('Unexpected swap output');const patch=canvas(128,128),ctx=patch.getContext('2d'),im=ctx.createImageData(128,128);for(let i=0;i<16384;i++){for(let k=0;k<3;k++)im.data[i*4+k]=Math.max(0,Math.min(255,a[k*16384+i]*255));const x=i%128,y=Math.floor(i/128),r=Math.hypot((x-64)/59,(y-69)/62);im.data[i*4+3]=255*Math.max(0,Math.min(1,(1-r)*5))}ctx.putImageData(im,0,0);const c=$('after');c.width=dst.width;c.height=dst.height;const g=c.getContext('2d');g.drawImage(dst,0,0);g.setTransform(target.m.inverse());g.drawImage(patch,0,0);g.resetTransform();g.font='bold 16px Arial';g.fillStyle='rgba(0,0,0,.7)';g.fillRect(0,c.height-26,120,26);g.fillStyle='white';g.fillText('AI-edited',8,c.height-8);$('save').href=c.toDataURL('image/png');$('save').hidden=false;log('COMPLETE — preview result below')}finally{t.dispose();e.dispose();if(o)Object.values(o).forEach(x=>x.dispose())}}finally{if(s)await s.release();buf=null}await store(null);}catch(e){log('ERROR: '+e.message)}finally{$('run').disabled=false}};}
+</script></html>
